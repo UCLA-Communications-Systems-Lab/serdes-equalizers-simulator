@@ -11,7 +11,7 @@ close all; clear; clc;
 %% Settings
 pattern   = 'PRBS9Q';                                % 'PRBS9Q' or 'PRBS13Q'
 order     = 3;                                       % Butterworth order (3 or 10)
-noiseType = 'colored';                               % 'white' or 'colored'
+noiseType = 'white';                               % 'white' or 'colored'
 f6dBGHz   = 100;                                     % Butterworth -6 dB frequency (GHz), as in sim.m
 sps       = 32;                                      % samples per symbol
 baudGHz   = 200;                                     % symbol rate (UI = 5 ps)
@@ -20,19 +20,68 @@ maxLag    = 20;                                      % LE / DFE: taps shown at l
 tapThresh = 1e-2;                                    % stem plot: show taps with |tap| >= tapThresh * max|tap|
 prLp      = 31;                                      % PR-MLSE prefilter P taps (as in sim.m)
 prLq      = 5;                                       % PR-MLSE target taps (as in sim.m)
+prFixed   = {[0.3; 1; 0.3], [0.1; 1; 0.5], [0.2; 1; 0.5], [0.3; 1; 0.5], ...
+             [0.4; 1; 0.5], [0.5; 1; 0.5]};          % extra PR-MLSEs (sim.m prDesigns run): vector = fixed q, scalar = designed q of that length; {} for none
+prFixedRun = '_prmlse';                             % suffix of the PR-MLSE designs sim table (sim.m outSuffix)
+forcePhase = [];                                     % [] -> chosen phases from the sim results; a number -> every receiver at that phase
 
-%% Chosen sampling phases (from the sim.m results table)
-rxNames = {'ZF-LE', 'MMSE-LE', 'ZF-DFE', 'MMSE-DFE', 'PR-MLSE'};
-rxKeys  = {'zf_le', 'mmse_le', 'zf_dfe', 'mmse_dfe', 'pr_mlse'};
+%% Chosen sampling phases (from the sim.m results tables)
+% The five standard receivers come from <simName>.csv; the extra PR-MLSE
+% designs from <simName><prFixedRun>.csv (keys as in that run, e.g. q = [0.3 1 0.3]
+% -> pr_mlse_q03_1_03, Lq = 2 -> pr_mlse_lq2); each must be a design of that
+% run. rxTarget{m}: the 5th pr_mlse argument (prLq or a fixed q). The standard
+% PR-MLSE column is 'pr_mlse' in older tables and 'pr_mlse_lq<prLq>' in tables
+% from the current sim.m.
+rxNames  = {'ZF-LE', 'MMSE-LE', 'ZF-DFE', 'MMSE-DFE', 'PR-MLSE'};
+rxKeys   = {'zf_le', 'mmse_le', 'zf_dfe', 'mmse_dfe', 'pr_mlse'};
+rxTarget = {[], [], [], [], prLq};
+isAFam   = false(1, 5);                              % fixed targets [a 1 0.5] (plot colors)
+for i = 1:numel(prFixed)
+    q = prFixed{i}(:);
+    if isscalar(q)                                   % scalar -> designed target of that length
+        rxNames{end+1} = sprintf('PR-MLSE Lq=%d', q); %#ok<SAGROW>
+        rxKeys{end+1}  = sprintf('pr_mlse_lq%d', q); %#ok<SAGROW>
+    else                                             % vector -> fixed target q
+        rxNames{end+1} = sprintf('PR-MLSE q=%s', mat2str(q.')); %#ok<SAGROW>
+        rxKeys{end+1}  = ['pr_mlse_q' char(strjoin(strrep(string(q.'), '.', ''), '_'))]; %#ok<SAGROW>
+    end
+    rxTarget{end+1} = q; %#ok<SAGROW>
+    isAFam(end+1) = numel(q) == 3 && isequal(q(2:3), [1; 0.5]); %#ok<SAGROW>
+end
 nRx     = numel(rxNames);
+% Plot colors, one per receiver (as in sim.m): the [a 1 0.5] family gets a green
+% gradient (light to dark as a grows, in prFixed order); the others take the
+% default color order without its green (row 5), which would blend into the family.
+rxColors = lines(7);
+rxColors = rxColors([1 2 3 4 7 6], :);
+rxColors = rxColors(mod(cumsum(~isAFam) - 1, 6) + 1, :);
+famT = linspace(0, 1, nnz(isAFam)).';
+rxColors(isAFam, :) = (1 - famT) * [0.55 0.80 0.35] + famT * [0.00 0.27 0.10];
 simName = sprintf('ber_vs_q_%s_bw%d_%s', lower(pattern), order, noiseType);
-T = readtable(fullfile('..', 'results', 'sim_matlab', [simName '.csv']));
+simDir  = fullfile('..', 'results', 'sim_matlab');
+T = readtable(fullfile(simDir, [simName '.csv']));
+if ~isempty(prFixed)
+    Tfix = readtable(fullfile(simDir, [simName prFixedRun '.csv']));
+end
 phiSel = zeros(1, nRx);
 for m = 1:nRx
-    phiSel(m) = T.(['phase_' rxKeys{m}])(1);         % same phase on every row
+    col = ['phase_' rxKeys{m}];
+    if m == 5 && ~ismember(col, T.Properties.VariableNames)
+        col = sprintf('phase_pr_mlse_lq%d', prLq);   % current sim.m key for the standard PR-MLSE
+    end
+    if m <= 5, phiSel(m) = T.(col)(1);               % same phase on every row
+    else,      phiSel(m) = Tfix.(col)(1);
+    end
 end
-fprintf('%s: chosen phases %s\n', simName, ...
-    strjoin(compose('%s %d', string(rxNames(:)), phiSel(:)), ', '));
+if ~isempty(forcePhase)                              % thought experiment: same phase for all
+    phiSel(:) = forcePhase;
+    figTag = sprintf('phase%d', forcePhase);
+    fprintf('%s: phases forced to %d for all receivers\n', simName, forcePhase);
+else
+    figTag = 'chosen';
+    fprintf('%s: chosen phases %s\n', simName, ...
+        strjoin(compose('%s %d', string(rxNames(:)), phiSel(:)), ', '));
+end
 
 %% Symbol-rate channel at each receiver's phase (as in sim.m)
 % One held UI through the SerDes shaping and the Butterworth channel gives the
@@ -65,14 +114,14 @@ ffeLag = cell(1, nRx);
 ffeTap = cell(1, nRx);
 for m = 1:nRx
     y = rSel{m};  p = pSel{m};
-    switch rxNames{m}
-        case 'ZF-LE',    [~, ~, info] = zf_le(y, p, levels);
-        case 'MMSE-LE',  [~, ~, info] = mmse_le(y, p, sigma2, levels);
-        case 'ZF-DFE',   [~, ~, info] = zf_dfe(y, p, levels);
-        case 'MMSE-DFE', [~, ~, info] = mmse_dfe(y, p, sigma2, levels);
-        case 'PR-MLSE',  [~, ~, info] = pr_mlse(y, p, sigma2, prLp, prLq, levels);
+    switch rxKeys{m}
+        case 'zf_le',    [~, ~, info] = zf_le(y, p, levels);
+        case 'mmse_le',  [~, ~, info] = mmse_le(y, p, sigma2, levels);
+        case 'zf_dfe',   [~, ~, info] = zf_dfe(y, p, levels);
+        case 'mmse_dfe', [~, ~, info] = mmse_dfe(y, p, sigma2, levels);
+        otherwise,       [~, ~, info] = pr_mlse(y, p, sigma2, prLp, rxTarget{m}, levels);
     end
-    if strcmp(rxNames{m}, 'PR-MLSE')
+    if startsWith(rxKeys{m}, 'pr_mlse')
         ffeLag{m} = (0:prLp-1).';
         ffeTap{m} = info.P;
     else
@@ -97,7 +146,7 @@ nPts  = 2049;                                        % odd, so omega = 0 is on t
 omega = linspace(-omegaMax, omegaMax, nPts).';
 iDC   = (nPts + 1) / 2;                            % index of omega = 0
 
-figure;
+hResp = figure('Position', [100 100 1100 900]);
 tiledlayout(2, 1, 'TileSpacing', 'compact');
 axMag = nexttile; hold on;
 axPh  = nexttile; hold on;
@@ -105,8 +154,8 @@ for m = 1:nRx
     w = ffeTap{m} / sum(ffeTap{m});                  % DC gain 0 dB
     H = exp(-1j * omega * ffeLag{m}.') * w;
     name = sprintf('FFE %s, phase %d', rxNames{m}, phiSel(m));
-    plot(axMag, omega/pi, 20*log10(abs(H)), 'LineWidth', 1.5, 'DisplayName', name);
-    plot(axPh,  omega/pi, phase_from_dc(H, iDC) / pi, 'LineWidth', 1.5, 'DisplayName', name);
+    plot(axMag, omega/pi, 20*log10(abs(H)), 'LineWidth', 1.5, 'Color', rxColors(m, :), 'DisplayName', name);
+    plot(axPh,  omega/pi, phase_from_dc(H, iDC) / pi, 'LineWidth', 1.5, 'Color', rxColors(m, :), 'DisplayName', name);
 end
 phases = unique(phiSel);
 grayLevels = linspace(0, 0.6, numel(phases));
@@ -128,29 +177,55 @@ grid(axPh, 'on'); box(axPh, 'on');
 xlabel(axPh, '\omega / \pi  (rad per symbol / \pi; 1 = 100 GHz)'); ylabel(axPh, 'phase / \pi');
 title(axPh, 'Phase (unwrapped, 0 at DC)');
 
-%% Figure 2: FFE taps, one panel per receiver (not normalized)
-% Each FFE is shifted so its largest tap is at lag 0 (a pure delay; it does not
-% change the filter), and only the span from the first to the last tap with
+%% Figure 2: channel (left), FFE taps (middle), channel after the FFE (right), one row per receiver
+% Each filter is shifted so its largest tap is at lag 0 (a pure delay; it does
+% not change the filter), and only the span from the first to the last tap with
 % |tap| >= tapThresh * max|tap| is drawn. All panels share the same x-axis.
-relLag = cell(1, nRx);  relTap = cell(1, nRx);
+% Left: the symbol-spaced channel p at that receiver's phase (the input the FFE sees).
+% Right: p * FFE (convolution of all the taps), the channel the slicer / feedback /
+% Viterbi sees: ~ a single tap for the LEs, Pc (or G) for the DFEs, ~ q for PR-MLSE.
+% Not normalized.
+relLag = cell(1, nRx);  relTap = cell(1, nRx);       % FFE (also saved below)
+chLag  = cell(1, nRx);  chTap  = cell(1, nRx);       % channel
+coLag  = cell(1, nRx);  coTap  = cell(1, nRx);       % channel after the FFE, p * FFE
 for m = 1:nRx
-    [~, iMain] = max(abs(ffeTap{m}));
-    big  = find(abs(ffeTap{m}) >= tapThresh * abs(ffeTap{m}(iMain)));
-    keep = big(1) : big(end);
-    relLag{m} = ffeLag{m}(keep) - ffeLag{m}(iMain);
-    relTap{m} = ffeTap{m}(keep);
+    [relLag{m}, relTap{m}] = main_span(ffeLag{m}, ffeTap{m}, tapThresh);
+    [chLag{m},  chTap{m}]  = main_span((0:numel(pSel{m})-1).', pSel{m}, tapThresh);
+    c    = conv(pSel{m}, ffeTap{m});                 % p lags 0.., FFE lags ffeLag
+    cLag = ffeLag{m}(1) + (0:numel(c)-1).';
+    [coLag{m}, coTap{m}] = main_span(cLag, c, tapThresh);
 end
-xMax = max(cellfun(@(l) max(abs(l)), relLag));       % common symmetric x-range
-figure;
-tiledlayout(nRx, 1, 'TileSpacing', 'compact');
+xMax = max(cellfun(@(l) max(abs(l)), [relLag chLag coLag]));   % common symmetric x-range
+orange = [0.85 0.325 0.098];
+purple = [0.494 0.184 0.556];
+hTaps = figure('Position', [50 50 1800 230 * nRx]);
+tiledlayout(nRx, 3, 'TileSpacing', 'compact');
 for m = 1:nRx
-    nexttile;
-    stem(relLag{m}, relTap{m}, 'filled', 'MarkerSize', 3);
+    nexttile;                                        % left: channel
+    stem(chLag{m}, chTap{m}, 'filled', 'MarkerSize', 3, 'Color', orange);
+    hold on;
+    plot(chLag{m}, chTap{m}, '-', 'Color', orange, 'LineWidth', 1);
     xlim([-xMax - 0.5, xMax + 0.5]);
     grid on; box on;
     ylabel('tap value');
+    title(sprintf('Channel p, phase %d (%d taps shown)', phiSel(m), numel(chTap{m})));
+
+    nexttile;                                        % right: FFE
+    stem(relLag{m}, relTap{m}, 'filled', 'MarkerSize', 3, 'Color', rxColors(m, :));
+    hold on;
+    plot(relLag{m}, relTap{m}, '-', 'Color', rxColors(m, :), 'LineWidth', 1);   % connect the taps left to right
+    xlim([-xMax - 0.5, xMax + 0.5]);
+    grid on; box on;
     title(sprintf('FFE %s, phase %d (%d taps shown, sum %.3f)', rxNames{m}, phiSel(m), ...
         numel(relTap{m}), sum(relTap{m})));
+
+    nexttile;                                        % right: channel after the FFE
+    stem(coLag{m}, coTap{m}, 'filled', 'MarkerSize', 3, 'Color', purple);
+    hold on;
+    plot(coLag{m}, coTap{m}, '-', 'Color', purple, 'LineWidth', 1);
+    xlim([-xMax - 0.5, xMax + 0.5]);
+    grid on; box on;
+    title(sprintf('p * FFE %s: %s', rxNames{m}, mat2str(coTap{m}.', 2)));
 end
 xlabel(sprintf('tap lag relative to the largest tap (UI); taps >= %g x max shown', tapThresh));
 
@@ -164,7 +239,9 @@ for m = 1:nRx
     file = fullfile(outDir, sprintf('ffe_%s_phase%d.csv', rxKeys{m}, phiSel(m)));
     writetable(table(relLag{m}, relTap{m}, 'VariableNames', {'lag', 'tap'}), file);
 end
-fprintf('Saved %d FFE tap files in %s\n', nRx, outDir);
+exportgraphics(hResp, fullfile(outDir, ['ffe_response_' figTag '.png']), 'Resolution', 150);
+exportgraphics(hTaps, fullfile(outDir, ['ffe_taps_' figTag '.png']), 'Resolution', 150);
+fprintf('Saved %d FFE tap files and ffe_response/ffe_taps_%s.png in %s\n', nRx, figTag, outDir);
 
 %% Local functions
 function ph = phase_from_dc(H, iDC)
@@ -172,4 +249,14 @@ function ph = phase_from_dc(H, iDC)
 % iDC (omega = 0; H(iDC) is real and positive for the normalized FFE).
 ph = unwrap(angle(H));
 ph = ph - 2*pi * round(ph(iDC) / (2*pi));
+end
+
+function [relLag, relTap] = main_span(lag, tap, thresh)
+% Taps from the first to the last with |tap| >= thresh * max|tap|, with the lags
+% shifted so the largest tap is at lag 0.
+[~, iMain] = max(abs(tap));
+big    = find(abs(tap) >= thresh * abs(tap(iMain)));
+keep   = big(1) : big(end);
+relLag = lag(keep) - lag(iMain);
+relTap = tap(keep);
 end
